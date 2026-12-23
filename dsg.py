@@ -1,5 +1,5 @@
 """DSG stats: replays and save data -> dsg.sqlite. See README.md. Game files are only ever read."""
-import sys, os, subprocess, glob, math, time, json, hashlib, shutil, sqlite3, tempfile, bisect, itertools, collections, datetime, csv, zipfile
+import sys, os, re, subprocess, urllib.request, urllib.error, glob, math, time, json, hashlib, shutil, sqlite3, tempfile, bisect, itertools, collections, datetime, csv, zipfile
 from itertools import accumulate
 from concurrent.futures import ProcessPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -449,7 +449,7 @@ def lines(p):
     with open(p, encoding='utf8') as f: return [json.loads(x) for x in f]
 def one(p):
     with open(p, encoding='utf8') as f: return json.load(f)
-def careers(): return sorted(d for d in os.listdir(SRC) if os.path.isdir(os.path.join(SRC, d))) if os.path.isdir(SRC) else []
+def careers(): return sorted(d for d in os.listdir(SRC) if os.path.isdir(os.path.join(SRC, d)) and not d.startswith('.')) if os.path.isdir(SRC) else []
 def main_career():
     p = os.path.join(SRC, 'main_career.json'); return one(p)['career'] if os.path.exists(p) else None
 def use_career(k):
@@ -549,18 +549,74 @@ def cmd_import(args):
         c.commit(); link(c); print('new: %d matches, %d tactic-use rows, %d league maps, %d set changes, %d snapshots (%.0f s)' % (nr, len(new), len(rows), nt, ns, time.time()-t1)); ok = check(c, False) if k == main_career() else True
         c.execute('insert into import_log values(?,?,?,?,?,?)', (now(), 'run', 'import', None, round(time.time()-t0, 1), 'self-check ' + ('ok' if ok else 'DIFFERS'))); c.commit(); c.close(); print('self-check', 'ok' if ok else 'DIFFERS: run "python dsg.py check"', '- total %.0f s' % (time.time()-t0)); return nr
     finally: shutil.rmtree(tmp, ignore_errors=True)
-def git(*a, show=False):
-    r = subprocess.run(['git', '-C', HERE, *a], capture_output=True, text=True, encoding='utf8', errors='replace'); return r.returncode, (r.stdout + r.stderr).strip()
+def git(*a, at=HERE):
+    r = subprocess.run(['git', '-C', at, *a], capture_output=True, text=True, encoding='utf8', errors='replace'); return r.returncode, (r.stdout + r.stderr).strip()
+
+# ---------------------------------------------------------------- backup: sources can be a git clone of your own PRIVATE repo
+def backed_up(): return os.path.isdir(os.path.join(SRC, '.git'))
+def repo_name(url):
+    m = re.search(r'github\.com[/:]([^/\s]+/[^/\s]+?)(?:\.git)?/?$', url); return m and m[1]
+def private_or_stop(url):
+    """Asks GitHub without signing in: a private repo is not found, a public one is. Anything unclear counts as not private."""
+    name = repo_name(url)
+    if not name: stop('not done: only a private GitHub repo can hold your data, not', url)
+    try: urllib.request.urlopen('https://api.github.com/repos/' + name, timeout=20).close()
+    except urllib.error.HTTPError as e:
+        if e.code == 404: return
+        stop('not done: GitHub did not say whether %s is private (error %d). Try again later.' % (name, e.code))
+    except OSError as e: stop('not done: could not reach GitHub to check that %s is private.' % name, e)
+    stop('NOT DONE: %s is PUBLIC. Make it private on GitHub before any data goes there.' % name)
+def data(*a, must=None):
+    code, out = git(*a, at=SRC)
+    if code and must: stop(must + '\n' + out)
+    return out
+def commit_data(msg):
+    data('add', '-A', must='git could not add the files in sources.')
+    if not git('diff', '--cached', '--quiet', at=SRC)[0]: return
+    who = [] if git('config', 'user.email', at=SRC)[1] else ['-c', 'user.name=esports-manager', '-c', 'user.email=backup@users.noreply.github.com']
+    data(*who, 'commit', '-q', '-m', msg, must='git could not commit. Nothing is lost, the files are in sources.')
+def pull_data():
+    if not git('ls-remote', '--exit-code', 'origin', 'main', at=SRC)[0]:
+        who = [] if git('config', 'user.email', at=SRC)[1] else ['-c', 'user.name=esports-manager', '-c', 'user.email=backup@users.noreply.github.com']
+        code, out = git(*who, 'pull', '-q', '--rebase', 'origin', 'main', at=SRC)
+        if code: git('rebase', '--abort', at=SRC); stop('could not get the backup. Your files are as they were and nothing was forced.\n' + out)
+def push_data():
+    code, out = git('push', '-q', 'origin', 'HEAD:main', at=SRC)
+    if code: pull_data(); code, out = git('push', '-q', 'origin', 'HEAD:main', at=SRC)     # the other computer pushed in the meantime: one more try, never forced
+    if code: stop('git push did not work. Everything is committed on this computer; run sync again later.\n' + out)
+def cmd_link(args):
+    """link owner/name: keeps sources in your own private GitHub repo, so it is backed up and reaches your other computers."""
+    if len(args) != 1: stop('use: link owner/name')
+    url = 'https://github.com/%s.git' % args[0]; private_or_stop(url); os.makedirs(SRC, exist_ok=True)
+    if not backed_up():
+        data('init', '-q', must='git init did not work.'); data('symbolic-ref', 'HEAD', 'refs/heads/main'); data('config', 'core.autocrlf', 'false'); data('remote', 'add', 'origin', url, must='could not set the remote.')
+    elif (repo_name(data('remote', 'get-url', 'origin')) or '').lower() != args[0].lower(): stop('sources is already linked to', data('remote', 'get-url', 'origin'))
+    data('fetch', '-q', 'origin', must='could not read %s. Sign in to GitHub when git asks.' % args[0])
+    if git('rev-parse', '--verify', '-q', 'HEAD', at=SRC)[0] and not git('rev-parse', '--verify', '-q', 'origin/main', at=SRC)[0]:
+        data('reset', '-q', 'origin/main', must='git could not join the backup.')
+        data('checkout', '--', '.', must='git could not take the files from the backup.')     # what the backup already has wins; files only here are kept and added
+    for name, text in (('.gitattributes', '* -text\n'), ('.gitignore', '*.tmp\n')):
+        p = os.path.join(SRC, name)
+        if not os.path.exists(p):
+            with open(p, 'w', newline='\n') as f: f.write(text)
+    commit_data('Add sources'); pull_data()
+    if not git('rev-parse', '--verify', '-q', 'HEAD', at=SRC)[0]: push_data()
+    print('sources is backed up to', args[0], '- from now on run: python dsg.py sync')
 def cmd_sync(args):
-    """Gets the newest program from GitHub, then imports from the game. Your data stays on this computer."""
-    if git('rev-parse', '--git-dir')[0]: stop('this folder is not a git repo; clone it first, see README.md')
-    code, out = git('pull', '--ff-only', 'origin', 'main')
-    if code: stop('git pull did not work, so nothing was changed.\n' + out)
-    sys.stdout.flush(); raise SystemExit(subprocess.run([sys.executable, os.path.abspath(__file__), 'import']).returncode)     # a new process runs the new code
+    """Gets the newest program, then imports from the game. If sources is linked to a private repo, gets and sends your data too."""
+    if '--updated' not in args:
+        if git('rev-parse', '--git-dir')[0]: stop('this folder is not a git repo; clone it first, see README.md')
+        code, out = git('pull', '--ff-only', 'origin', 'main')
+        if code: stop('git pull did not work, so nothing was changed.\n' + out)
+        sys.stdout.flush(); raise SystemExit(subprocess.run([sys.executable, os.path.abspath(__file__), 'sync', '--updated']).returncode)     # a new process runs the new code
+    if not backed_up(): cmd_import([]); return
+    private_or_stop(data('remote', 'get-url', 'origin')); commit_data('Add files left from an earlier import'); pull_data(); cmd_import([])
+    d = sqlite3.connect(DB); n, g = d.execute('select count(*),max(game_date) from matches').fetchone(); d.close()
+    commit_data('Add stats up to %s (%d matches)' % (g, n)); push_data(); print('synced')
 def cmd_publish(args):
-    """Replaces the data copy on the release data-latest of your own private repo (data_repo in config.local.json). Needs gh, logged in."""
-    repo = CONFIG.get('data_repo')
-    if not repo: stop('not published: put "data_repo": "owner/name" (a private GitHub repo) in config.local.json, see README.md')
+    """Replaces the data copy on the release data-latest of your own private repo (the one sources is linked to, or data_repo). Needs gh, logged in."""
+    repo = CONFIG.get('data_repo') or (backed_up() and repo_name(data('remote', 'get-url', 'origin')))
+    if not repo: stop('not published: run link owner/name first (a private GitHub repo), see README.md')
     gh = lambda *a: subprocess.run(['gh', *a], capture_output=True, text=True)
     q = gh('repo', 'view', repo, '--json', 'isPrivate', '-q', '.isPrivate')
     if q.stdout.strip() != 'true': stop('not published: could not confirm that %s is private.' % repo, q.stderr.strip())
@@ -661,4 +717,4 @@ def cmd_sql(args):
     c = sqlite3.connect('file:%s?mode=ro' % DB.replace('\\', '/'), uri=True); cur = c.execute(' '.join(args)); print(' | '.join(d[0] for d in cur.description)); [print(' | '.join('' if x is None else str(x) for x in r)) for r in cur]
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf8'); a = sys.argv[1:] or ['help']
-    {'import': cmd_import, 'build': cmd_build, 'sync': cmd_sync, 'publish': cmd_publish, 'note': cmd_note, 'new': lambda x: (cmd_import(x), cmd_report(['--short', 'last'])), 'report': cmd_report, 'export': cmd_export, 'sql': cmd_sql, 'check': lambda x: check(opendb())}.get(a[0], lambda x: print('use: import | build | sync | publish | new | report [--short] [match or last] | note <match> <map> manual|auto|unknown <who> | sql "select ..." | check | export'))(a[1:])
+    {'import': cmd_import, 'build': cmd_build, 'sync': cmd_sync, 'publish': cmd_publish, 'link': cmd_link, 'note': cmd_note, 'new': lambda x: (cmd_import(x), cmd_report(['--short', 'last'])), 'report': cmd_report, 'export': cmd_export, 'sql': cmd_sql, 'check': lambda x: check(opendb())}.get(a[0], lambda x: print('use: import | build | sync | link owner/name | publish | new | report [--short] [match or last] | note <match> <map> manual|auto|unknown <who> | sql "select ..." | check | export'))(a[1:])

@@ -27,9 +27,9 @@ The owner saves a replay. The game keeps only about 10 automatic ones, so import
 
 1. `python dsg.py new` imports and prints a short report.
 2. **Give the owner those standard numbers straight away.** Long reviews were too slow. Dig deeper only if a flag looks important or the owner asks.
-3. `python dsg.py publish` replaces the data copy on the `data-latest` release of the owner's private data repo (`data_repo` in `config.local.json`; needs `gh`, signed in).
+3. `python dsg.py publish` replaces the data copy on the `data-latest` release of the owner's private data repo (needs `gh`, signed in).
 
-`python dsg.py sync` only gets the newest program and imports. It commits and pushes nothing.
+`python dsg.py sync` gets the newest program and imports. If `sources/` is linked to a private repo (`python dsg.py link owner/name`), it also gets and sends the data there, after checking that the repo is private. It never pushes anything to this public repo.
 
 A map the owner played "on auto" (the game picks the tactics) is not a test of a plan. Record it with `python dsg.py note <match words> <map> auto <name>`. The game stores no mark for this.
 
@@ -70,7 +70,7 @@ The files are in `%USERPROFILE%\AppData\LocalLow\NeuronaGames\EsportsManager\Sav
 ## Working on the program
 - Python standard library only. Ask before adding a dependency.
 - `dsg.py` is the program, `emfiles.py` reads the game's formats, `short_report.py` is the quick review.
-- `sources/` is append-only and is what counts. The database is rebuilt from it. Neither is in git.
+- `sources/` is append-only and is what counts. The database is rebuilt from it. Neither is in this repo. `sources/` may be its own git clone of the owner's private data repo.
 - **Never delete `sources/`.** It may hold the only copies of older replays, attributes and tactics, because the game keeps only about 10 automatic replays and a save shows only today.
 - Ids must follow from the content, never from loading order, so every rebuild and every computer agree. `check` tests this.
 - After a change to parsing or tables, raise `VERSION` in `dsg.py`, then run `python dsg.py build` and `python dsg.py check`.
