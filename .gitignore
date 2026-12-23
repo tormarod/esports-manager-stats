@@ -4,5 +4,7 @@ dsg*.sqlite.new
 config.local.json
 /export/
 /replays/
+# your own data, built from your game files: stays on this computer
+/sources/
 __pycache__/
 *.tmp

@@ -1,65 +1,64 @@
 # esports-manager-stats
 
-Match data for DeathSquad Gaming in Esports Manager 2026: replays, tactics, use history, league results and team strength, in one SQLite database.
+A program that turns your own Esports Manager 2026 save files and replays into one SQLite database: replays, tactics, use history, league results and team strength.
 
-The files in `sources` are what counts. They are only ever added to. The database `dsg.sqlite` is built from them on each computer and is not in git, so two computers never have a database conflict. The program only reads the game's files; it never writes to the game.
+The repo holds only the program. Your data is built on your computer from your game, in `sources` and `dsg.sqlite`, and neither is in git. The program only reads the game's files; it never writes to the game.
 
-## Set up a second computer
+## Set up
 1. Install [Git for Windows](https://git-scm.com/download/win) and Python 3.12 or newer (tested on 3.14). In the Python installer, tick "Add python.exe to PATH". Nothing else needs installing.
-2. In PowerShell, clone the repo. Git opens the browser once to sign in to GitHub.
+2. In PowerShell:
 
        git clone https://github.com/tormarod/esports-manager-stats.git
        cd esports-manager-stats
+       python dsg.py new
 
-3. Tell git who you are, for this repo only. This is GitHub's no-reply address, so no private email is shown.
+3. From then on, after playing: `python dsg.py new`, or `python dsg.py sync` to get the newest program first.
 
-       git config user.name tormarod
-       git config user.email 28228468+tormarod@users.noreply.github.com
+## What it takes from your game
+Everything personal is read from the game's folder:
+- your career, and which team you manage
+- your tactics and tactic sets
+- the list of tactics used per round
+- league results, and attributes, form and ranks on the day you import
+- the replays in the game's `Replays` folder. To read another folder: `python dsg.py import "D:/my replays"`, or set `replay_folder` (below).
 
-4. Build the database. It takes about a minute.
+## Back up `sources`
+`sources/<career>` is the program's own archive, and the database is rebuilt from it. It only grows. Some of it can't be read from the game again: the game keeps only about 10 automatic replays, and a save shows only today's attributes and tactics. Back the folder up. To move your history to a second computer, copy the folder across and run `python dsg.py build`.
 
-       python dsg.py build
-
-5. From then on, after playing:
-
-       python dsg.py sync
-
-## Commands
-- `sync` - gets the other computer's files, imports from the game, commits and pushes. Stops with a message if git reports a conflict. It never forces.
-- `new` - import, then a short report on the newest match.
-- `import` - adds what is new in the game to `sources` and the database.
-- `build` - makes the database again from `sources` alone. No game needed.
-- `report last`, `report SINERXI Scrim`, `report --short last` - review of one match.
-- `note M80 Scrim cache auto Rodrigo` - records who picked our tactics on a map: manual, auto or unknown, and who said so.
-- `sql "select ..."` - read-only query. `check` - self-check. `export` - a copy to share, in `export`.
-- `publish` - replaces the data copy on the private release `data-latest`. Needs the GitHub program `gh`, signed in.
-
-Put `python dsg.py` in front of each.
-
-## If the game folder is somewhere else, or there are several careers
-Make a file `config.local.json` next to `dsg.py`. It stays on that computer.
-
-    {"game_folder": "D:/somewhere/EsportsManager", "career_slot": "12345"}
-
-Leave out the line you don't need. `career_slot` is the name of the career's folder inside the game's `Save` folder.
-
-## Two computers
-- The same replay has the same hash everywhere, and each match is stored once.
-- Run `sync` before you change computers, and let the game bring over the save before you play on.
-- A career is recognised by its first league maps. A different career gets its own folder in `sources` and its own database.
-- If both computers played on from the same old save, `import` stops, because the results would contradict each other. Decide which save is the real one and play on from that. `import --accept-older-maps` adds them anyway; use it only if you know the maps are right.
-- Ids of line-ups, maps and rounds come from the content, so saved queries work on both computers and after every rebuild.
-
-## What is in sources
 One folder per career:
 - `replays` - one file per match, named by in-game date, opponent and hash. About 4 MB each.
 - `usage` - the game's list of our tactic per round.
 - `league` - results and player lines of all league maps.
 - `snapshots` - attributes, form and ranks on a date.
-- `tactics` - our tactics and sets, a new file when they change.
+- `tactics` - your tactics and sets, a new file when they change.
 - `notes.json` - what only a person knows, such as maps played on auto.
 
-Career saves, logs and settings are never copied here.
+Career saves, logs and settings are never copied there.
+
+## Commands
+- `new` - import, then a short report on the newest match.
+- `import` - adds what is new in the game to `sources` and the database.
+- `sync` - gets the newest program from GitHub, then imports.
+- `build` - makes the database again from `sources` alone. No game needed.
+- `report last`, `report SINERXI Scrim`, `report --short last` - review of one match.
+- `note M80 Scrim cache auto Me` - records who picked your tactics on a map: manual, auto or unknown, and who said so.
+- `sql "select ..."` - read-only query. `check` - self-check. `export` - a copy to share, in `export`.
+- `publish` - puts that copy on the release `data-latest` of your own private repo. Needs the GitHub program `gh`, signed in, and `data_repo` in the settings below.
+
+Put `python dsg.py` in front of each.
+
+## Settings
+Only needed for publishing, or if something can't be found. Make a file `config.local.json` next to `dsg.py`. It stays on your computer.
+
+    {"data_repo": "you/your-private-repo", "game_folder": "D:/somewhere/EsportsManager", "career_slot": "12345", "team": "DSG", "replay_folder": "D:/my replays"}
+
+Leave out the lines you don't need. `career_slot` is the name of the career's folder inside the game's `Save` folder. `team` is your team's code, and is worked out from your results if left out.
+
+## Careers and computers
+- The same replay has the same hash everywhere, and each match is stored once.
+- A career is recognised by its first league maps. A different career gets its own folder in `sources` and its own database.
+- If a save carries on from an older point than your `sources`, `import` stops, because the results would contradict each other. `import --accept-older-maps` adds them anyway; use it only if you know the maps are right.
+- Ids of line-ups, maps and rounds come from the content, so saved queries work after every rebuild.
 
 ## Tables
 - matches, maps, rounds, lineups: who, when, score, tactic of both sides, buys, money, how it ended.

@@ -7,7 +7,8 @@ def run(c, words):
     m = Q("select x.id,x.game_date,x.opponent,x.event,x.our_maps,x.opp_maps,s.our_rank,s.opp_rank,s.our_avg,s.opp_avg,s.days_off from matches x left join match_strength s on s.match_id=x.id where %s order by x.game_date desc,x.played_at desc limit 1" % (' and '.join(["(x.opponent||' '||x.opponent_name||' '||x.event||' '||x.game_date) like ?"]*len(w)) or '1'), *['%'+x+'%' for x in w])
     if not m: print('no such match'); return
     mid, gd, op, ev, om, tm, r1, r2, a1, a2, off = m[0]; flags = []; exp = None
-    print(f'DSG v {op}, {ev}, {gd}' + (f', maps {om}:{tm}' if om+tm > 1 else ''))
+    us = (Q("select value from meta where key='team'") or [['Us']])[0][0]
+    print(f'{us} v {op}, {ev}, {gd}' + (f', maps {om}:{tm}' if om+tm > 1 else ''))
     if a1 and a2:
         exp = FIT[0] + FIT[1]*(a1-a2); print(f'Rank {r1} v {r2}, average {a1:.2f} v {a2:.2f}, expected share of rounds {exp:.0%} (rough)' + (f', strength {abs(off)} days off' if abs(off) > 14 else ''))
     cols = [d[1] for d in c.execute('pragma table_info(maps)')]

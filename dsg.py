@@ -7,7 +7,7 @@ import emfiles as E
 DB = os.path.join(HERE, 'dsg.sqlite'); SRC = os.path.join(HERE, 'sources')
 _cfg = os.path.join(HERE, 'config.local.json'); CONFIG = json.load(open(_cfg, encoding='utf8')) if os.path.exists(_cfg) else {}   # this computer only, not in git
 GAME = CONFIG.get('game_folder') or os.path.join(os.path.expanduser('~'), 'AppData', 'LocalLow', 'NeuronaGames', 'EsportsManager')
-US = 'DSG'; VERSION = 3
+US = None; VERSION = 3      # US = the code of the team you manage, worked out from your own save (set_team)
 SITES = {'inferno': ((38,-26),(0,38)), 'overpass': ((-4,40),(28,22)), 'dust': ((30,36),(-32,38)), 'mirage': ((6,-36),(-34,24)), 'ancient': ((-24,30),(34,10)),
          'anubis': ((24,16),(-36,-20)), 'train': ((24,0),(0,-40)), 'cache': ((-20.8,32.1),(-20,-38.4)), 'nuke': ((54.1,29.9,-.1),(10,-34,-4.6))}
 MAPNO = {0:'dust',1:'inferno',2:'mirage',3:'nuke',4:'overpass',5:'ancient',6:'train',7:'anubis',8:'cache'}
@@ -125,9 +125,9 @@ def near(m, p, s, rad):
     return math.dist(p[:2], c[:2]) < rad and (len(c) < 3 or abs(p[2] - c[2]) < 4)
 def parse(args):
     """One replay file -> plain data for the database."""
-    f, starts, rules = args; t0 = time.time(); head, o = E.replay(f); info = o[0]
-    ui = info[6].index(US) if US in info[6] else None
-    if ui is None: return dict(skip='DSG not in it', f=f)
+    f, starts, rules, us = args; t0 = time.time(); head, o = E.replay(f); info = o[0]
+    ui = info[6].index(us) if us in info[6] else None
+    if ui is None: return dict(skip='%s not in it' % us, f=f)
     names = info[9]; dt = collections.Counter(); maps = []
     for mi, m in enumerate(o[1]):
         mp = m[0]; score = {}; rds = []
@@ -292,7 +292,7 @@ def import_replays(c, files, keep=None, only=None):
     # saved copies first, so an automatic copy of the same match is only listed, not loaded twice
     if keep: new.sort(key=lambda x: os.path.basename(x[0]).startswith('Auto'))
     with ProcessPoolExecutor(min(6, os.cpu_count() or 2)) as ex:
-        for (g, h), r in zip(new, ex.map(parse, [(g, starts, rules) for g, h in new])):
+        for (g, h), r in zip(new, ex.map(parse, [(g, starts, rules, US) for g, h in new])):
             b = os.path.basename(g); used = 0
             if 'skip' in r: print('skipped', b, r['skip']); continue
             mid = r['match']['id']
@@ -343,13 +343,25 @@ def apply_usage(c, rows):
         if c.execute('insert or ignore into usage_history(id,tactic_id,game_date,opponent,opp_tactic_id,opp_tactic,our_buy,opp_buy,won,map,side,n,ending,match_id,event) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [round_id(r[12], r[8], r[10]), *r]).rowcount > 0: new.append(r)
         c.execute("insert or ignore into tactics(id,no,title,kind,map,present) values(?,?,?,?,?,0)", (r[3], r[3].split('_')[-1], r[4], 'game', r[8]))
     return new
-LKEY = "select substr(l.game_date,1,10)||'|'||case when a.code='DSG' then b.code||'|'||l.score_a||':'||l.score_b else a.code||'|'||l.score_b||':'||l.score_a end,l.map,l.played,l.id from league_maps l join teams a on a.id=l.team_a join teams b on b.id=l.team_b where 'DSG' in (a.code,b.code)"
+LKEY = "select substr(l.game_date,1,10)||'|'||case when a.code=? then b.code||'|'||l.score_a||':'||l.score_b else a.code||'|'||l.score_b||':'||l.score_a end,l.map,l.played,l.id from league_maps l join teams a on a.id=l.team_a join teams b on b.id=l.team_b where ? in (a.code,b.code)"
+def set_team(c, usage=None):
+    """Which team is yours: the one in the league results that played the opponents, dates and maps of your own use list."""
+    global US; us = CONFIG.get('team')
+    if not us:
+        seen = set(usage if usage is not None else c.execute('select substr(game_date,1,10),map,opponent from usage_history')); n = collections.Counter()
+        for d, m, a, b in c.execute('select substr(l.game_date,1,10),l.map,a.code,b.code from league_maps l join teams a on a.id=l.team_a join teams b on b.id=l.team_b'):
+            if (d, m, a) in seen: n[b] += 1
+            if (d, m, b) in seen: n[a] += 1
+        if not n: stop('cannot tell which team is yours yet. Play a match, or put "team" in config.local.json, see README.md')
+        us = n.most_common(1)[0][0]
+    US = us; c.execute("insert or replace into meta values('team',?)", (us,))
 def link(c):
     """Fill in what needs more than one source: in-game dates, watched or simulated, line-ups."""
+    set_team(c)
     c.execute("update matches set game_date=coalesce((select game_date from usage_history u where u.match_id=matches.id limit 1),(select substr(game_date,1,10) from league_maps l where l.match_id=matches.id limit 1),game_date)")
     lm = {}
-    for mid, mp, pl, i in c.execute(LKEY).fetchall(): lm[mid, mp] = (pl, i)
-    rep = {(a, b): l for a, b, l in c.execute('select match_id,map,lineup_id from maps')}; us = c.execute("select id from teams where code='DSG'").fetchone()
+    for mid, mp, pl, i in c.execute(LKEY, (US, US)).fetchall(): lm[mid, mp] = (pl, i)
+    rep = {(a, b): l for a, b, l in c.execute('select match_id,map,lineup_id from maps')}; us = c.execute('select id from teams where code=?', (US,)).fetchone()
     for mid, mp, bad, key in c.execute("select match_id,map,sum(ending in ('TimeUp','AttackKilledAllBombExploaded')),min(game_date)||'|'||min(opponent)||'|'||sum(won)||':'||(count(*)-sum(won)) from usage_history group by 1,2").fetchall():
         lu = rep.get((mid, mp)); z = lm.get((key, mp))
         if (mid, mp) in rep: pl, src = 1, 'replay'
@@ -411,7 +423,7 @@ def slot_rows(args):
         v = [a[str(i)][0][-1] for i in range(20)]; full[n] = sum(x for i, x in enumerate(v) if i not in (1, 8)) / 18
         if p[6] not in met and n not in seen: continue
         ct = p[11] or [None]*6; tr = [t for t in (ct[5] or []) if t[5] == p[6]] if len(ct) > 5 else []
-        team = 'DSG academy' if p[6] == ac else p[6]
+        team = US + ' academy' if p[6] == ac else p[6]
         rows.append((gd, n, team, int(p[6] == US), round(full[n], 3), *[round(x, 3) for x in v], p[22], p[9], E.date(p[25]), E.date(ct[1]), E.date(ct[2]), tr[-1][7] if tr else None, tr[-1][8] if tr else None, (E.date(p[10]) or '')[:10], p[5]))
     pts = {t: (x[13][0][-1] if x[13] and x[13][0] else 0) for t, x in T.items()}; rk = sorted(pts, key=lambda t: -pts[t])
     ts = [(gd, t, T[t][2], pts[t], rk.index(t)+1, (lambda l: round(sum(l)/len(l), 3) if len(l) == 5 else None)([full[p] for p in T[t][14] or [] if p in full]), ', '.join(T[t][14] or [])) for t in rk if t in met or rk.index(t) < 30]
@@ -451,7 +463,7 @@ def apply_sources(c, k):
     c.execute("insert or replace into meta values('career',?)", (k,))
     for kind in KINDS:
         todo = [p for p in sorted(glob.glob(os.path.join(base, kind, '*'))) if rel(p) not in done and not p.endswith('.tmp')]; n += len(todo)
-        if kind == 'replays': import_replays(c, todo)
+        if kind == 'replays' and todo: set_team(c); import_replays(c, todo)
         for p in todo:
             if kind == 'tactics': apply_tactics(c, one(p))
             elif kind == 'league': apply_league(c, lines(p))
@@ -516,8 +528,9 @@ def cmd_import(args):
             x = dict(at=now(), reason=None, backup=None, **x); mark(c, put(os.path.join(base, 'tactics'), x['at'].replace(' ', '_').replace(':', ''), x)); nt = apply_tactics(c, x)
         # the use list and the replays folder are shared by all careers of the game
         U = usage_rows(u); only = None; others = [d for d in careers() if d != k]
+        set_team(c, {(r[1], r[8], r[2]) for r in U})
         if nslots > 1 or others:
-            taken = {r[12] for d in others for p in glob.glob(os.path.join(SRC, d, 'usage', '*')) for r in lines(p)}; ours = {(q[0], q[1]) for q in c.execute(LKEY)}; G = collections.defaultdict(list)
+            taken = {r[12] for d in others for p in glob.glob(os.path.join(SRC, d, 'usage', '*')) for r in lines(p)}; ours = {(q[0], q[1]) for q in c.execute(LKEY, (US, US))}; G = collections.defaultdict(list)
             for r in U: G[r[12], r[8]].append(r)
             good = {g for g, z in G.items() if g[0] and g[0] not in taken and ('%s|%s|%d:%d' % (min(r[1] for r in z), min(r[2] for r in z), sum(r[7] for r in z), sum(1-r[7] for r in z)), g[1]) in ours}
             only = {g[0] for g in good}; U = [r for r in U if (r[12], r[8]) in good]; print('several careers: only maps that this career\'s save knows are used')
@@ -528,7 +541,7 @@ def cmd_import(args):
         def keep(r, h, f):
             m = r['match']; name = '%s_%s_%s.emtv' % (date.get(m['id']) or r['played_at'][:10], ''.join(ch for ch in m['opponent'] if ch.isalnum()), h[:8]); d = os.path.join(base, 'replays'); os.makedirs(d, exist_ok=True); shutil.copyfile(f, os.path.join(d, name)); mark(c, os.path.join(d, name)); return name
         rd = os.path.join(tmp, 'replays'); os.makedirs(rd); have = {(z, q) for z, q in c.execute('select name,size from replay_files')}; files = []
-        for f in sorted(glob.glob(os.path.join(args[0] if args and not args[0].startswith('--') else os.path.join(GAME, 'Replays'), '*.emtv'))): files.append(shutil.copyfile(f, os.path.join(rd, os.path.basename(f))))
+        for f in sorted(glob.glob(os.path.join(args[0] if args and not args[0].startswith('--') else CONFIG.get('replay_folder') or os.path.join(GAME, 'Replays'), '*.emtv'))): files.append(shutil.copyfile(f, os.path.join(rd, os.path.basename(f))))
         nr = import_replays(c, files, keep, only)
         h = sha(s); ns = 0
         if not c.execute("select 1 from import_log where kind='save' and hash=?", (h,)).fetchone():
@@ -538,32 +551,21 @@ def cmd_import(args):
     finally: shutil.rmtree(tmp, ignore_errors=True)
 def git(*a, show=False):
     r = subprocess.run(['git', '-C', HERE, *a], capture_output=True, text=True, encoding='utf8', errors='replace'); return r.returncode, (r.stdout + r.stderr).strip()
-def commit_sources(msg):
-    git('add', '--', 'sources')
-    if git('diff', '--cached', '--quiet', '--', 'sources')[0] == 0: return False
-    code, out = git('commit', '-m', msg, '--', 'sources')
-    if code: stop('git could not commit. Nothing is lost, the new files are in sources.\n' + out)
-    return True
-def pull():
-    if git('ls-remote', '--exit-code', 'origin', 'main')[0] == 2: return     # empty repo
-    code, out = git('pull', '--rebase', 'origin', 'main')
-    if code:
-        git('rebase', '--abort'); stop('git pull did not work, so sync stopped. Your files are as they were and nothing was pushed or forced.\n' + out)
 def cmd_sync(args):
+    """Gets the newest program from GitHub, then imports from the game. Your data stays on this computer."""
     if git('rev-parse', '--git-dir')[0]: stop('this folder is not a git repo; clone it first, see README.md')
-    if git('config', 'user.email')[0]: stop('git has no name and email set for this repo. See step 3 in README.md')
-    commit_sources('Add stats sources left from an earlier import'); pull(); cmd_import([]); d = sqlite3.connect(DB); n, g = d.execute('select count(*),max(game_date) from matches').fetchone(); d.close()
-    if not commit_sources('Add stats up to %s (%d matches)' % (g, n)): print('nothing new to commit')
-    code, out = git('push', 'origin', 'HEAD:main')
-    if code: pull(); code, out = git('push', 'origin', 'HEAD:main')     # the other computer pushed in the meantime: one more try, never forced
-    if code: stop('git push did not work. Everything is committed on this computer; run sync again later.\n' + out)
-    print('synced')
+    code, out = git('pull', '--ff-only', 'origin', 'main')
+    if code: stop('git pull did not work, so nothing was changed.\n' + out)
+    sys.stdout.flush(); raise SystemExit(subprocess.run([sys.executable, os.path.abspath(__file__), 'import']).returncode)     # a new process runs the new code
 def cmd_publish(args):
-    """Replaces the data copy on the private GitHub release data-latest. Needs the gh program, logged in."""
-    code, url = git('remote', 'get-url', 'origin'); repo = url.split('github.com/')[-1].removesuffix('.git')
-    q = subprocess.run(['gh', 'repo', 'view', repo, '--json', 'isPrivate', '-q', '.isPrivate'], capture_output=True, text=True)
-    if q.stdout.strip() != 'true': stop('not published: could not confirm that the repo is private.', q.stderr.strip())
-    cmd_export(['--no-csv']); f = os.path.join(HERE, 'export', 'dsg_shared.zip'); q = subprocess.run(['gh', 'release', 'upload', 'data-latest', f, '-R', repo, '--clobber'], capture_output=True, text=True)
+    """Replaces the data copy on the release data-latest of your own private repo (data_repo in config.local.json). Needs gh, logged in."""
+    repo = CONFIG.get('data_repo')
+    if not repo: stop('not published: put "data_repo": "owner/name" (a private GitHub repo) in config.local.json, see README.md')
+    gh = lambda *a: subprocess.run(['gh', *a], capture_output=True, text=True)
+    q = gh('repo', 'view', repo, '--json', 'isPrivate', '-q', '.isPrivate')
+    if q.stdout.strip() != 'true': stop('not published: could not confirm that %s is private.' % repo, q.stderr.strip())
+    cmd_export(['--no-csv']); f = os.path.join(HERE, 'export', 'dsg_shared.zip')
+    q = gh('release', 'upload', 'data-latest', f, '-R', repo, '--clobber') if not gh('release', 'view', 'data-latest', '-R', repo).returncode else gh('release', 'create', 'data-latest', f, '-R', repo, '--title', 'Data copy', '--notes', 'Latest data copy.')
     if q.returncode: stop('upload did not work:', q.stderr.strip())
     print('data-latest replaced:', os.path.getsize(f), 'bytes, sha256', sha(f))
 def cmd_note(args):
@@ -576,15 +578,8 @@ def cmd_note(args):
     apply_sources(c, k); link(c); c.close(); print('noted:', m[1], m[2], mp, ch)
 
 # ---------------------------------------------------------------- self-check
-FIVE = 'BELHCOOKK, Daywo, MrCehato, tiquk, zyvox'
 def check(c, show=True):
-    q = lambda s, *a: tuple(c.execute(s, a).fetchone()); L = "(select id from lineups where players='%s')" % FIVE; cut = "game_date<='2030-05-18'"; ok = True
-    T = [('earlier five: maps, rounds', q(f'select count(distinct map_id),count(*) from v_rounds where lineup_id={L} and {cut}'), (27, 628)),
-         ('our plants lost', q(f"select sum(retaken),count(*) from v_plants where lineup_id={L} and our_side='T' and {cut}"), (79, 169)),
-         ('their plants won back', q(f"select sum(retaken),count(*) from v_plants where lineup_id={L} and our_side='CT' and {cut}"), (90, 175)),
-         ('Overpass, our plants lost', q(f"select sum(retaken),count(*) from v_plants where lineup_id={L} and our_side='T' and map='overpass' and {cut}"), (29, 56)),
-         ('Overpass, their plants won back', q(f"select sum(retaken),count(*) from v_plants where lineup_id={L} and our_side='CT' and map='overpass' and {cut}"), (14, 42)),
-         ('Mid Doors Control, A Connector (played)', q(f"select sum(won),count(*) from v_usage where tactic_id like '%#270' and {cut}"), (28, 34))]
+    q = lambda s, *a: tuple(c.execute(s, a).fetchone()); ok = True; T = []
     # checks that must hold for any data
     T += [('rounds without 1-10 kill rows', q('select count(*) from rounds r where (select count(*) from kills k where k.round_id=r.id) not between 1 and 10'), (0,)),
           ('player-map kills that differ from kill rows', q('select count(*) from player_maps p where kills<>(select count(*) from kills k join rounds r on r.id=k.round_id where r.map_id=p.map_id and k.killer=p.player and team_kill=0)'), (0,)),
@@ -607,7 +602,7 @@ def cmd_report(args):
     k = ' '.join(args) or 'last'
     M = Q('select * from matches order by played_at desc limit 1') if k == 'last' else Q("select * from matches where id=? or opponent_name||' '||opponent||' '||event||' '||stage||' '||coalesce(game_date,'')||' '||played_at like ? order by played_at desc", k, '%' + k.replace(' ', '%') + '%')
     if not M: return print('no such match'); 
-    m = M[0]; print('# %s v %s, %s %s, in-game %s, maps %d:%d' % (US, m['opponent_name'], m['event'], m['stage'], m['game_date'], m['our_maps'], m['opp_maps'])); mt = {r['n']: 0 for r in []}
+    m = M[0]; US = (Q("select value from meta where key='team'") or [['us']])[0][0]; print('# %s v %s, %s %s, in-game %s, maps %d:%d' % (US, m['opponent_name'], m['event'], m['stage'], m['game_date'], m['our_maps'], m['opp_maps'])); mt = {r['n']: 0 for r in []}
     maps = Q('select m.*,l.players,l.label from maps m join lineups l on l.id=m.lineup_id where match_id=? order by ord', m['id'])
     for g in maps:
         print('\n## %s %d:%d (T %s, CT %s, started %s)%s\nLine-up %d: %s | %s' % (g['map'].upper(), g['our_score'], g['opp_score'], g['our_t'], g['our_ct'], g['start_side'], ' overtime' if g['overtime'] else '', g['lineup_id'], g['players'], g['label']))
