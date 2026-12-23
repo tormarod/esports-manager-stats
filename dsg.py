@@ -7,7 +7,7 @@ import emfiles as E
 DB = os.path.join(HERE, 'dsg.sqlite'); SRC = os.path.join(HERE, 'sources')
 _cfg = os.path.join(HERE, 'config.local.json'); CONFIG = json.load(open(_cfg, encoding='utf8')) if os.path.exists(_cfg) else {}   # this computer only, not in git
 GAME = CONFIG.get('game_folder') or os.path.join(os.path.expanduser('~'), 'AppData', 'LocalLow', 'NeuronaGames', 'EsportsManager')
-US = 'DSG'; VERSION = 2
+US = 'DSG'; VERSION = 3
 SITES = {'inferno': ((38,-26),(0,38)), 'overpass': ((-4,40),(28,22)), 'dust': ((30,36),(-32,38)), 'mirage': ((6,-36),(-34,24)), 'ancient': ((-24,30),(34,10)),
          'anubis': ((24,16),(-36,-20)), 'train': ((24,0),(0,-40)), 'cache': ((-20.8,32.1),(-20,-38.4)), 'nuke': ((54.1,29.9,-.1),(10,-34,-4.6))}
 MAPNO = {0:'dust',1:'inferno',2:'mirage',3:'nuke',4:'overpass',5:'ancient',6:'train',7:'anubis',8:'cache'}
@@ -21,7 +21,7 @@ create table if not exists meta(key text primary key, value text);
 create table if not exists import_log(at text, kind text, source text, hash text, seconds real, note text);
 create table if not exists replay_files(hash text primary key, name text, kind text, size int, fps real, game_version text, match_id text, used int);
 create table if not exists matches(id text primary key, game_date text, played_at text, event text, stage text, best_of int, opponent text, opponent_name text, scrim int, our_maps int, opp_maps int, source text);
-create table if not exists lineups(id integer primary key, players text unique, label text);
+create table if not exists lineups(id integer primary key, players text unique, label text, period text);
 create table if not exists maps(id integer primary key, match_id text, ord int, map text, our_score int, opp_score int, our_t text, our_ct text, rounds int, overtime int, start_side text, won int, lineup_id int, opp_players text, game_map_id text, mvp text, tactic_choice text default 'unknown', tactic_choice_source text, unique(match_id, map));
 create table if not exists rounds(id integer primary key, map_id int, n int, overtime int, our_side text, our_tactic_id text, our_tactic text, opp_tactic_id text, opp_tactic text, our_equip int, opp_equip int, our_money int, opp_money int, our_left int, opp_left int, our_buy text, opp_buy text, won int, winner_side text, ending text,
  fk_ours int, fk_killer text, fk_victim text, fk_time real, fk_x real, fk_y real, plant_site text, plant_time real, plant_x real, plant_y real, planter text, our_alive_plant int, opp_alive_plant int, defuse_time real, defuser text, duration real, our_clutch text, our_clutch_vs int, opp_clutch text, opp_clutch_vs int,
@@ -89,6 +89,7 @@ DEFS = {
  'def_19k': 'Buy rule: full buy as CT needs about 19,000 team money; below that save. Shown in the report as rounds against it.',
  'def_strength': 'match_strength: ranks and average attributes from the save snapshot nearest in game time (snapshot_date, days_off; 0 = same day). avg_gap = opponent minus us, so negative = weaker opponent. Trust it only when days_off is small: v_usage and v_rounds carry strength_days_off for that. scrim = no event name.',
  'def_tactic_choice': "Who picked our tactics on the map: manual, auto (the game) or unknown. The game stores no mark for it, so it comes from sources/<career>/notes.json, with who said it. Leave auto maps out when judging a plan: tactic_choice<>'auto'.",
+ 'def_ids': 'Ids are worked out from the content, so they are the same on every computer and after every rebuild. Line-up: from the five sorted names. Map: from match id and map. Round: map id * 100 + round number; usage_history uses the same number for the same round. lineups.label says who was new in that five.',
  'def_wage': 'wage and last_fee come from the last transfer to the current team; wage is likely monthly, not confirmed.',
  'def_positions': 'player_positions: living players only, two per second (half = half-seconds from round start); x, y, z are stored times 100, v_positions gives them in units. facing = degrees, 0 = +x, counter-clockwise, the way the player looks.',
  'def_after_plant': 'after_plant_positions: all 10 players every 0.5 s from the plant to the end of the recording; step 0 = plant. A dead player keeps the last position, alive=0. on_site = within site_radius (20 units) of the site centre. The recording runs on for some seconds after the round is decided.',
@@ -96,6 +97,14 @@ DEFS = {
  'def_rule': "after_plant_rule = the attackers' tactic's own rule for after the plant, as the tactic reads at import (a tactic edited later would show the new rule on old rounds loaded after the edit).",
  'def_sites': json.dumps(SITES)}
 
+def hid(text, bits=40):
+    """Ids come from what a row is, never from the order it was loaded in, so every computer and every rebuild gives the same ones."""
+    return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], 'big') >> (64 - bits)
+def map_id(match, mp): return hid('map|%s|%s' % (match, mp))
+def round_id(match, mp, n):
+    if not 0 < n < 100: raise ValueError('round number %s' % n)
+    return map_id(match, mp) * 100 + n
+def lineup_id(players): return hid('lineup|' + players, 32)
 def sha(f):
     h = hashlib.sha256()
     with open(f, 'rb') as x:
@@ -260,14 +269,14 @@ def parse(args):
         match=dict(id=info[0], event=info[2], stage=info[3], best_of=len(info[12]), opponent=info[6][1-ui], opponent_name=info[7][1-ui], scrim=int('Scrim' in info[2]), our_maps=info[14][ui], opp_maps=info[14][1-ui], source='replay'))
 
 def lineup(c, five):
-    s = ', '.join(sorted(five)); c.execute('insert or ignore into lineups(players) values(?)', (s,)); return c.execute('select id from lineups where players=?', (s,)).fetchone()[0]
+    s = ', '.join(sorted(five)); c.execute('insert or ignore into lineups(id,players) values(?,?)', (lineup_id(s), s)); return lineup_id(s)
 def store(c, r, files):
     m = r['match']; m['played_at'] = r['played_at']; ins(c, 'matches', m)
     for mp in r['maps']:
-        mid = ins(c, 'maps', dict({k: v for k, v in mp.items() if k[0] != '_'}, match_id=m['id'], lineup_id=lineup(c, mp['_five'])))
+        mid = map_id(m['id'], mp['map']); ins(c, 'maps', dict({k: v for k, v in mp.items() if k[0] != '_'}, id=mid, match_id=m['id'], lineup_id=lineup(c, mp['_five'])))
         c.executemany('insert into player_maps values(%s)' % ','.join('?'*13), [(mid, *x) for x in mp['_pm']])
         for d in mp['_rounds']:
-            rid = ins(c, 'rounds', dict({k: v for k, v in d.items() if k[0] != '_'}, map_id=mid)); many = lambda t, l: l and c.executemany('insert into %s values(?%s)' % (t, ',?'*len(l[0])), [(rid, *x) for x in l])
+            rid = round_id(m['id'], mp['map'], d['n']); ins(c, 'rounds', dict({k: v for k, v in d.items() if k[0] != '_'}, id=rid, map_id=mid)); many = lambda t, l: l and c.executemany('insert into %s values(?%s)' % (t, ',?'*len(l[0])), [(rid, *x) for x in l])
             many('kills', d['_kills']); many('damage', d['_dmg']); many('player_rounds', d['_pr']); many('arrivals', d['_arr']); many('events', d['_ev']); many('player_positions', d['_pos']); many('after_plant_positions', d.get('_ap')); many('plants', d.get('_plant') and [d['_plant']]); many('defuses', d['_df'])
             for h in d.get('_hits', []): ins(c, 'site_hits', dict(round_id=rid, **h))
 def import_replays(c, files, keep=None, only=None):
@@ -331,7 +340,7 @@ def apply_usage(c, rows):
     """Returns the rows that were new."""
     new = []
     for r in rows:
-        if c.execute('insert or ignore into usage_history(tactic_id,game_date,opponent,opp_tactic_id,opp_tactic,our_buy,opp_buy,won,map,side,n,ending,match_id,event) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', r).rowcount > 0: new.append(r)
+        if c.execute('insert or ignore into usage_history(id,tactic_id,game_date,opponent,opp_tactic_id,opp_tactic,our_buy,opp_buy,won,map,side,n,ending,match_id,event) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [round_id(r[12], r[8], r[10]), *r]).rowcount > 0: new.append(r)
         c.execute("insert or ignore into tactics(id,no,title,kind,map,present) values(?,?,?,?,?,0)", (r[3], r[3].split('_')[-1], r[4], 'game', r[8]))
     return new
 LKEY = "select substr(l.game_date,1,10)||'|'||case when a.code='DSG' then b.code||'|'||l.score_a||':'||l.score_b else a.code||'|'||l.score_b||':'||l.score_a end,l.map,l.played,l.id from league_maps l join teams a on a.id=l.team_a join teams b on b.id=l.team_b where 'DSG' in (a.code,b.code)"
@@ -365,8 +374,11 @@ def link(c):
                 f1, f2 = five(x[0].split(', ')), five(x[1].split(', '))
                 if f1 and f2: a1, a2, src = f1, f2, 'the ten who played'
             c.execute('insert into match_strength values(?,?,?,?,?,?,?,?,?,?,?,?,?)', (mid, gd, op, sc, r1, r2, a1 and round(a1,2), a2 and round(a2,2), a1 and a2 and round(a2-a1,2), None if r2 is None else 'top 5' if r2 <= 5 else '6-10' if r2 <= 10 else '11-20' if r2 <= 20 else 'below 20', d, off, ('current save, ' if d == snaps[-1] else '') + ('close to the day, ' if abs(off) <= 14 else 'NOT from the time, ') + src))
-    c.execute("update lineups set label=null"); fr = c.execute("select lineup_id,min(game_date),max(game_date),count(distinct match_id||map) from usage_history where lineup_id is not null and played=1 group by 1").fetchall()
-    for l, a, b, n in fr: c.execute('update lineups set label=? where id=?', ('%s to %s, %d watched maps' % (a, b, n), l))
+    c.execute("update lineups set label='simulated maps only', period=null"); fr = c.execute("select lineup_id,min(game_date),max(game_date),count(distinct match_id||map) from usage_history where lineup_id is not null and played=1 group by 1").fetchall()
+    who = dict(c.execute('select id,players from lineups')); prev = set()
+    for l, a, b, n in sorted(fr, key=lambda x: (x[1], x[2], who[x[0]])):
+        p = set(who[l].split(', ')); new = sorted(p - prev, key=str.lower); lab = 'first five' if not prev else 'five with ' + ' and '.join(new) if new else 'back to an earlier five'; prev = p
+        c.execute('update lineups set label=?,period=? where id=?', ('%s (from %s)' % (lab, a), '%s to %s, %d watched maps' % (a, b, n), l))
     c.commit()
 def league_file(f):
     out = []
@@ -381,13 +393,13 @@ def apply_league(c, rows):
     T = dict((b, a) for a, b in c.execute('select * from teams')); P = dict((b, a) for a, b in c.execute('select * from players')); new = []
     def ident(D, t, col, x):
         if x is None: return None
-        if x not in D: D[x] = c.execute('insert into %s(%s) values(?)' % (t, col), (x,)).lastrowid
+        if x not in D: D[x] = hid(t + '|' + x); c.execute('insert into %s(id,%s) values(?,?)' % (t, col), (D[x], x))
         return D[x]
     have = {x for x, in c.execute('select game_map_id from league_maps')}
     for r in rows:
         k, sid, dt, mp, a, b, sa, sb, pl, ps = r
         if k in have: continue
-        have.add(k); new.append(r); i = c.execute('insert into league_maps(game_map_id,match_id,game_date,map,team_a,team_b,score_a,score_b,played) values(?,?,?,?,?,?,?,?,?)', (k, sid, dt, mp, ident(T,'teams','code',a), ident(T,'teams','code',b), sa, sb, pl)).lastrowid
+        have.add(k); new.append(r); i = hid('league|' + k, 47); c.execute('insert into league_maps(id,game_map_id,match_id,game_date,map,team_a,team_b,score_a,score_b,played) values(?,?,?,?,?,?,?,?,?,?)', (i, k, sid, dt, mp, ident(T,'teams','code',a), ident(T,'teams','code',b), sa, sb, pl))
         c.executemany('insert into league_players values(?,?,?,?,?,?,?,?,?)', [(i, ident(P,'players','name',p), ident(T,'teams','code',t), *z) for p, t, *z in ps])
     return new
 def slot_rows(args):
@@ -450,6 +462,9 @@ def apply_sources(c, k):
     c.execute('delete from map_notes'); p = os.path.join(base, 'notes.json')
     if os.path.exists(p): c.executemany('insert or replace into map_notes values(?,?,?,?)', [(x['match_id'], x['map'], x['tactic_choice'], x['source']) for x in one(p)['maps']])
     c.commit(); return n
+def version_ok():
+    if not os.path.exists(DB): return True
+    c = sqlite3.connect(DB); v = c.execute("select value from meta where key='schema_version'").fetchone(); c.close(); return bool(v) and v[0] == str(VERSION)
 def stop(*a): raise SystemExit(' '.join(map(str, a)))
 def cmd_build(args):
     """Makes the database again from the sources alone. The old one is only replaced when the new one is finished."""
@@ -483,7 +498,9 @@ def cmd_import(args):
             print('new career:', k); os.makedirs(os.path.join(SRC, k))
             if not main_career():
                 with open(os.path.join(SRC, 'main_career.json'), 'w', encoding='utf8', newline='\n') as f: f.write(dump({'career': k}) + '\n')
-        use_career(k); base = os.path.join(SRC, k); c = opendb(); n = apply_sources(c, k)
+        use_career(k); base = os.path.join(SRC, k)
+        if not version_ok(): print('the database has an older layout: building it again'); cmd_build([k])
+        c = opendb(); n = apply_sources(c, k)
         if n: print('source files added to the database:', n)
         t1 = time.time()
         # league maps first: they show whether this save carries on from the one we know
@@ -573,6 +590,9 @@ def check(c, show=True):
           ('player-map kills that differ from kill rows', q('select count(*) from player_maps p where kills<>(select count(*) from kills k join rounds r on r.id=k.round_id where r.map_id=p.map_id and k.killer=p.player and team_kill=0)'), (0,)),
           ('maps whose score is not in the round rows', q('select count(*) from maps m where our_score<>(select sum(won) from rounds where map_id=m.id)'), (0,)),
           ('rounds where replay and use history differ on result, tactic or buys', q('select count(*) from v_rounds r join usage_history u on u.match_id=r.match_id and u.map=r.map and u.n=r.n where (u.won<>r.won or u.tactic_id<>r.our_tactic_id or u.our_buy<>r.our_buy or u.opp_buy<>r.opp_buy)'), (0,))]
+    # ids must follow from what a row is, not from the order of loading
+    c.create_function('map_id', 2, map_id); c.create_function('round_id_', 3, round_id); c.create_function('lineup_id_', 1, lineup_id); c.create_function('hid', 1, hid); c.create_function('hid47', 1, lambda x: hid(x, 47))
+    for n, w in (('line-up', 'lineups where id<>lineup_id_(players)'), ('map', 'maps where id<>map_id(match_id,map)'), ('round', 'rounds r join maps m on m.id=r.map_id where r.id<>round_id_(m.match_id,m.map,r.n)'), ('tactic-use', 'usage_history where id<>round_id_(match_id,map,n)'), ('team', "teams where id<>hid('teams|'||code)"), ('player', "players where id<>hid('players|'||name)"), ('league map', "league_maps where id<>hid47('league|'||game_map_id)")): T.append((n + ' ids that depend on loading order', q('select count(*) from ' + w), (0,)))
     for n, a, b in T:
         ok &= a == b
         if show: print(('ok      ' if a == b else 'DIFFERS ') + n, a, '' if a == b else 'expected %s' % (b,))

@@ -48,7 +48,7 @@ Leave out the line you don't need. `career_slot` is the name of the career's fol
 - Run `sync` before you change computers, and let the game bring over the save before you play on.
 - A career is recognised by its first league maps. A different career gets its own folder in `sources` and its own database.
 - If both computers played on from the same old save, `import` stops, because the results would contradict each other. Decide which save is the real one and play on from that. `import --accept-older-maps` adds them anyway; use it only if you know the maps are right.
-- After getting files from the other computer, row ids can differ between the two databases. The data is the same. `build` gives the same ids again.
+- Ids of line-ups, maps and rounds come from the content, so saved queries work on both computers and after every rebuild.
 
 ## What is in sources
 One folder per career:
