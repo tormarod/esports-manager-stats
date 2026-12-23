@@ -1,0 +1,8 @@
+dsg*.sqlite
+dsg*.sqlite.new
+*.sqlite-journal
+config.local.json
+export/
+replays/
+__pycache__/
+*.tmp
