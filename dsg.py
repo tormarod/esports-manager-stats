@@ -488,7 +488,7 @@ def cmd_build(args):
         if k not in careers(): stop('no such career in sources:', k)
         use_career(k); final = DB; DB = final + '.new'
         if os.path.exists(DB): os.remove(DB)
-        c = opendb(); print('career', k, '-', apply_sources(c, k), 'source files'); link(c); ok = check(c) if k == main_career() else True; c.close(); os.replace(DB, final); print(os.path.basename(final), 'built' + ('' if ok else ', but the self-check DIFFERS'), '%.0f s' % (time.time()-t0))
+        c = opendb(); print('career', k, '-', apply_sources(c, k), 'source files'); link(c); ok = check(c) if k == main_career() else True; c.close(); os.replace(DB, final); DB = final; print(os.path.basename(final), 'built' + ('' if ok else ', but the self-check DIFFERS'), '%.0f s' % (time.time()-t0))
 def career_slot():
     sv = os.path.join(GAME, 'Save')
     if not os.path.isdir(sv): stop('game folder not found. Put it in config.local.json, see README.md')
