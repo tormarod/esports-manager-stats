@@ -7,9 +7,10 @@ import emfiles as E
 DB = os.path.join(HERE, 'dsg.sqlite'); SRC = os.path.join(HERE, 'sources')
 _cfg = os.path.join(HERE, 'config.local.json'); CONFIG = json.load(open(_cfg, encoding='utf8')) if os.path.exists(_cfg) else {}   # this computer only, not in git
 GAME = CONFIG.get('game_folder') or os.path.join(os.path.expanduser('~'), 'AppData', 'LocalLow', 'NeuronaGames', 'EsportsManager')
-US = None; VERSION = 3      # US = the code of the team you manage, worked out from your own save (set_team)
+US = None; VERSION = 4      # US = the code of the team you manage, worked out from your own save (set_team)
 SITES = {'inferno': ((38,-26),(0,38)), 'overpass': ((-4,40),(28,22)), 'dust': ((30,36),(-32,38)), 'mirage': ((6,-36),(-34,24)), 'ancient': ((-24,30),(34,10)),
-         'anubis': ((24,16),(-36,-20)), 'train': ((24,0),(0,-40)), 'cache': ((-20.8,32.1),(-20,-38.4)), 'nuke': ((54.1,29.9,-.1),(10,-34,-4.6))}
+         'anubis': ((24,16),(-36,-20)), 'train': ((24,0),(0,-40)), 'cache': ((-20.8,32.1),(-20,-38.4)), 'nuke': ((10,-34,-4.6),(54.1,29.9,-.1))}      # A, B. Nuke: A is the upper site, B the one underground
+HIT_RADIUS = {('nuke',0): 10}     # how close an attacker must come to count, if not 20: the Nuke ramp room is right next to the upper site
 MAPNO = {0:'dust',1:'inferno',2:'mirage',3:'nuke',4:'overpass',5:'ancient',6:'train',7:'anubis',8:'cache'}
 PRICE = dict(glock=200,usp_silencer=200,hkp2000=200,p250=300,tec9=500,fiveseven=500,cz75a=500,elite=300,deagle=700,revolver=600,mac10=1050,mp9=1250,mp7=1500,mp5sd=1500,ump45=1200,p90=2350,bizon=1400,famas=1950,galilar=1800,ak47=2700,m4a1=2900,m4a1_silencer=2900,ssg08=1700,sg556=3000,aug=3300,awp=4750,g3sg1=5000,scar20=5000,nova=1050,xm1014=2000,mag7=1300,sawedoff=1100,negev=1700,m249=5200)
 ITEM = dict(armor=650,armor_helmet=1000,flashbang=200,smokegrenade=300,hegrenade=300,molotov=400,incgrenade=500,decoy=50,defuser=400,defusekit=400,c4=0)
@@ -75,7 +76,7 @@ DEFS = {
  'def_equip': 'Worked out: weapon plus items each player holds 14 s in, at standard prices. Not a number the game stores.',
  'def_money': 'Team money before buying; *_left = after buying, 14 s in.',
  'def_alive_plant': 'Players alive at the moment of the plant.',
- 'def_hit': 'On a half-second grid from 8 s: attackers come within 20 units of the site centre. Two or more within 5 s of each other = hit. 4 or more = stack. Largest group wins, then the earliest. Smaller hits take the site of the plant if there was one.',
+ 'def_hit': 'On a half-second grid from 8 s: attackers come within 20 units of the site centre (sites.radius_attack; 10 for Nuke A, which has the ramp room right next to it). Two or more within 5 s of each other = hit. 4 or more = stack. Largest group wins, then the earliest. Smaller hits take the site of the plant if there was one.',
  'def_late': 'Late stack = hit at 45 s or later.',
  'def_defenders': 'Defenders alive within 25 units of the site centre at the hit.',
  'def_alone': 'At death, no living team-mate within 14 units (0.15 s before the kill).',
@@ -114,7 +115,7 @@ def opendb():
     c = sqlite3.connect(DB); c.execute('pragma journal_mode=delete'); c.executescript(SCHEMA + VIEWS)
     for k, v in DEFS.items(): c.execute('insert or replace into meta values(?,?)', (k, v))
     c.execute("insert or replace into meta values('schema_version',?)", (str(VERSION),))
-    c.executemany('insert or replace into sites values(?,?,?,?,?,20,25)', [(m, 'AB'[s], *p[:2], p[2] if len(p) > 2 else None) for m, z in SITES.items() for s, p in enumerate(z)])
+    c.executemany('insert or replace into sites values(?,?,?,?,?,?,25)', [(m, 'AB'[s], *p[:2], p[2] if len(p) > 2 else None, HIT_RADIUS.get((m, s), 20)) for m, z in SITES.items() for s, p in enumerate(z)])
     c.executemany('insert or replace into attribute_names values(?,?,?)', [(i, n, q) for i, (n, q) in enumerate(ATTR)]); return c
 now = lambda: datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 def ins(c, t, d): return c.execute('insert into %s(%s) values(%s)' % (t, ','.join(d), ','.join('?' * len(d))), list(d.values())).lastrowid
@@ -123,6 +124,7 @@ def ins(c, t, d): return c.execute('insert into %s(%s) values(%s)' % (t, ','.joi
 def near(m, p, s, rad):
     c = SITES[m][s]
     return math.dist(p[:2], c[:2]) < rad and (len(c) < 3 or abs(p[2] - c[2]) < 4)
+def reach(m, s): return HIT_RADIUS.get((m, s), 20)
 def parse(args):
     """One replay file -> plain data for the database."""
     f, starts, rules, us = args; t0 = time.time(); head, o = E.replay(f); info = o[0]
@@ -184,7 +186,7 @@ def parse(args):
             if mp in SITES:
                 N = int(T[-1]) * 2; I = [ix(h/2) for h in range(N+1)]; best = None
                 for s in (0, 1):
-                    first = {q: next((h for h in range(16, N) if alive(q, I[h]) and near(mp, xyz(q, I[h]), s, 20)), None) for q in range(10)}
+                    first = {q: next((h for h in range(16, N) if alive(q, I[h]) and near(mp, xyz(q, I[h]), s, reach(mp, s) if q < 5 else 20)), None) for q in range(10)}
                     arr += [(q, 'AB'[s], h/2) for q, h in first.items() if h is not None]
                     e = sorted(first[q] for q in range(5) if first[q] is not None)
                     for k in (4, 3, 2):
@@ -203,7 +205,7 @@ def parse(args):
                 H = []
                 for s in (0, 1):
                     if s in hits:
-                        k, h = hits[s]; mx = max(sum(alive(q, I[j]) and near(mp, xyz(q, I[j]), s, 20) for q in range(5)) for j in range(16, N))
+                        k, h = hits[s]; mx = max(sum(alive(q, I[j]) and near(mp, xyz(q, I[j]), s, reach(mp, s)) for q in range(5)) for j in range(16, N))
                         att = sum(1 for q, ss, t in arr if q < 5 and ss == 'AB'[s] and h/2 <= t <= h/2+5); H.append(dict(site='AB'[s], time=h/2, attackers=att, stack=int(k == 4), late=int(h/2 >= 45), planted_here=int(site == s), max_at_site=mx, **around(s, h)))
                 d['_hits'] = H
             d['_arr'] = arr
